@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Standort Foto Tool</title>
+    <style>
+      :root {
+        font-family: Inter, system-ui, sans-serif;
+        color: #1b1c1d;
+        background: #f3f5f7;
+      }
+      body {
+        margin: 0;
+      }
+      .app {
+        display: grid;
+        grid-template-columns: 1.2fr 1fr;
+        min-height: 100vh;
+      }
+      .left,
+      .right {
+        padding: 16px;
+      }
+      .header {
+        display: grid;
+        grid-template-columns: 1fr 1fr auto;
+        gap: 12px;
+        align-items: end;
+        margin-bottom: 16px;
+      }
+      label {
+        display: grid;
+        gap: 6px;
+        font-size: 13px;
+      }
+      select,
+      input,
+      button {
+        border: 1px solid #c9d0d6;
+        border-radius: 8px;
+        padding: 8px 10px;
+        font-size: 14px;
+      }
+      button {
+        cursor: pointer;
+        background: #0b5fff;
+        color: white;
+      }
+      .canvas {
+        background: white;
+        border-radius: 14px;
+        border: 1px solid #d8dde2;
+        padding: 12px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 10px;
+      }
+      .zone {
+        border: 2px dashed #acb7c2;
+        border-radius: 12px;
+        padding: 20px 10px;
+        text-align: center;
+        background: #f9fbfc;
+        min-height: 80px;
+        display: grid;
+        place-items: center;
+        user-select: none;
+      }
+      .zone.active {
+        border-color: #0b5fff;
+        background: #eaf1ff;
+      }
+      .right {
+        background: #fff;
+        border-left: 1px solid #d8dde2;
+      }
+      .file-list {
+        display: grid;
+        gap: 12px;
+      }
+      .file-item {
+        border: 1px solid #d8dde2;
+        border-radius: 10px;
+        padding: 10px;
+        display: grid;
+        gap: 8px;
+      }
+      .row {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+      .muted {
+        color: #66717b;
+        font-size: 12px;
+      }
+      .toolbar {
+        display: flex;
+        gap: 8px;
+        margin-bottom: 10px;
+      }
+      .secondary {
+        background: #eef1f4;
+        color: #1d2730;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <div class="left">
+        <div class="header">
+          <label>
+            Standort
+            <select id="standortSelect"></select>
+          </label>
+          <label>
+            Zielordner
+            <input
+              id="folderDisplay"
+              placeholder="Noch kein Ordner gewählt"
+              readonly
+            />
+          </label>
+          <button id="pickFolder">Ordner wählen</button>
+        </div>
+
+        <div class="canvas">
+          <p>
+            Datei per Drag &amp; Drop oder Klick auf ein Element hinzufügen.
+          </p>
+          <div class="grid" id="zones"></div>
+        </div>
+      </div>
+      <div class="right">
+        <div class="toolbar">
+          <button id="saveAll">Alle Dateien speichern</button>
+          <button id="clearAll" class="secondary">Liste leeren</button>
+        </div>
+        <div id="status" class="muted"></div>
+        <div class="file-list" id="fileList"></div>
+      </div>
+    </div>
+
+    <input id="fileInput" type="file" accept="image/jpeg" multiple hidden />
+
+    <script>
+      const standorte = [
+        { nummer: "1001", name: "Berlin Nord" },
+        { nummer: "1002", name: "Hamburg Ost" },
+        { nummer: "1003", name: "München Süd" },
+      ];
+
+      const elementConfig = [
+        { label: "Mast", folder: "Mast" },
+        { label: "Steigleiter", folder: "Mast" },
+        { label: "Kabine", folder: "Kabine" },
+        { label: "Kabel", folder: "Energietechnik" },
+        { label: "Grundstück", folder: "Grundstück" },
+        { label: "Zufahrt", folder: "Zufahrt" },
+        { label: "ZAS", folder: "Energietechnik" },
+      ];
+
+      const state = {
+        files: [],
+        currentTarget: null,
+        directoryHandle: null,
+      };
+
+      const standortSelect = document.getElementById("standortSelect");
+      const zones = document.getElementById("zones");
+      const fileList = document.getElementById("fileList");
+      const fileInput = document.getElementById("fileInput");
+      const statusEl = document.getElementById("status");
+      const folderDisplay = document.getElementById("folderDisplay");
+
+      standorte.forEach((s) => {
+        const option = document.createElement("option");
+        option.value = s.nummer;
+        option.textContent = `${s.name} (${s.nummer})`;
+        standortSelect.append(option);
+      });
+
+      function formatDate(timestamp) {
+        const date = new Date(timestamp);
+        const y = String(date.getFullYear());
+        const m = String(date.getMonth() + 1).padStart(2, "0");
+        const d = String(date.getDate()).padStart(2, "0");
+        return `${y}${m}${d}`;
+      }
+
+      function buildName(item) {
+        const parts = [item.standort, item.datum, item.bereich];
+        if (item.kommentar.trim()) parts.push(item.kommentar.trim());
+        return `${parts.join("_")}.jpg`;
+      }
+
+      async function compressToUnder1MB(file) {
+        const imageBitmap = await createImageBitmap(file);
+        const canvas = document.createElement("canvas");
+        let width = imageBitmap.width;
+        let height = imageBitmap.height;
+        const maxSide = 2200;
+        if (Math.max(width, height) > maxSide) {
+          const ratio = maxSide / Math.max(width, height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(imageBitmap, 0, 0, width, height);
+
+        let quality = 0.9;
+        let blob = await new Promise((resolve) =>
+          canvas.toBlob(resolve, "image/jpeg", quality)
+        );
+        while (blob.size > 1_000_000 && quality > 0.35) {
+          quality -= 0.1;
+          blob = await new Promise((resolve) =>
+            canvas.toBlob(resolve, "image/jpeg", quality)
+          );
+        }
+
+        if (blob.size > 1_000_000) {
+          const scale = 0.85;
+          canvas.width = Math.round(canvas.width * scale);
+          canvas.height = Math.round(canvas.height * scale);
+          ctx.drawImage(imageBitmap, 0, 0, canvas.width, canvas.height);
+          blob = await new Promise((resolve) =>
+            canvas.toBlob(resolve, "image/jpeg", 0.75)
+          );
+        }
+
+        return blob;
+      }
+
+      function addZone(config) {
+        const zone = document.createElement("div");
+        zone.className = "zone";
+        zone.textContent = config.label;
+
+        zone.addEventListener("click", () => {
+          state.currentTarget = config;
+          fileInput.click();
+        });
+
+        zone.addEventListener("dragover", (ev) => {
+          ev.preventDefault();
+          zone.classList.add("active");
+        });
+
+        zone.addEventListener("dragleave", () =>
+          zone.classList.remove("active")
+        );
+
+        zone.addEventListener("drop", async (ev) => {
+          ev.preventDefault();
+          zone.classList.remove("active");
+          const dropped = [...ev.dataTransfer.files].filter(
+            (f) => f.type === "image/jpeg"
+          );
+          await processFiles(dropped, config);
+        });
+
+        zones.append(zone);
+      }
+
+      async function processFiles(files, target) {
+        const standort = standortSelect.value.padStart(4, "0");
+        for (const file of files) {
+          const item = {
+            id: crypto.randomUUID(),
+            standort,
+            datum: formatDate(file.lastModified || Date.now()),
+            bereich: target.label,
+            kommentar: "",
+            folder: target.folder,
+            sourceName: file.name,
+            blob: await compressToUnder1MB(file),
+          };
+          state.files.push(item);
+        }
+        renderList();
+      }
+
+      function renderList() {
+        fileList.innerHTML = "";
+        state.files.forEach((item, index) => {
+          const el = document.createElement("div");
+          el.className = "file-item";
+          el.innerHTML = `
+            <strong>${item.sourceName}</strong>
+            <div class="row">
+              <label>Standortnummer <input data-field="standort" value="${item.standort}" /></label>
+              <label>Aufnahmedatum <input data-field="datum" value="${item.datum}" /></label>
+            </div>
+            <div class="row">
+              <label>Bereich (X) <input data-field="bereich" value="${item.bereich}" /></label>
+              <label>Unterordner
+                <select data-field="folder">
+                  ${[
+                    "Grundstück",
+                    "Kabine",
+                    "Mast",
+                    "Energietechnik",
+                    "Zufahrt",
+                  ]
+                    .map(
+                      (f) =>
+                        `<option ${f === item.folder ? "selected" : ""}>${f}</option>`
+                    )
+                    .join("")}
+                </select>
+              </label>
+            </div>
+            <label>Kommentar (optional) <input data-field="kommentar" value="${item.kommentar}" /></label>
+            <div class="muted">Voraussichtlicher Name: <code>${buildName(item)}</code></div>
+            <div class="muted">Größe nach Komprimierung: ${(item.blob.size / 1024).toFixed(0)} KB</div>
+          `;
+
+          el.querySelectorAll("input, select").forEach((input) => {
+            input.addEventListener("input", () => {
+              item[input.dataset.field] = input.value;
+              renderList();
+            });
+          });
+
+          const remove = document.createElement("button");
+          remove.textContent = "Entfernen";
+          remove.className = "secondary";
+          remove.onclick = () => {
+            state.files.splice(index, 1);
+            renderList();
+          };
+          el.append(remove);
+
+          fileList.append(el);
+        });
+        statusEl.textContent = `${state.files.length} Datei(en) in der Liste.`;
+      }
+
+      async function saveFileSystem(item) {
+        const sub = await state.directoryHandle.getDirectoryHandle(
+          item.folder,
+          { create: true }
+        );
+        const handle = await sub.getFileHandle(buildName(item), {
+          create: true,
+        });
+        const writer = await handle.createWritable();
+        await writer.write(item.blob);
+        await writer.close();
+      }
+
+      async function saveFallbackDownload(item) {
+        const blob = item.blob;
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `${item.folder}/${buildName(item)}`;
+        a.click();
+        URL.revokeObjectURL(a.href);
+      }
+
+      document
+        .getElementById("pickFolder")
+        .addEventListener("click", async () => {
+          if (!window.showDirectoryPicker) {
+            statusEl.textContent =
+              "Directory Picker nicht verfügbar. Fallback: Dateien werden als Download gestartet.";
+            return;
+          }
+
+          try {
+            state.directoryHandle = await window.showDirectoryPicker({
+              mode: "readwrite",
+            });
+            folderDisplay.value = state.directoryHandle.name;
+            statusEl.textContent = `Zielordner gesetzt: ${state.directoryHandle.name}`;
+          } catch {
+            statusEl.textContent = "Ordnerauswahl wurde abgebrochen.";
+          }
+        });
+
+      document.getElementById("saveAll").addEventListener("click", async () => {
+        if (!state.files.length) {
+          statusEl.textContent = "Keine Dateien zum Speichern vorhanden.";
+          return;
+        }
+
+        for (const item of state.files) {
+          if (state.directoryHandle) {
+            await saveFileSystem(item);
+          } else {
+            await saveFallbackDownload(item);
+          }
+        }
+        statusEl.textContent = "Alle Dateien wurden verarbeitet.";
+      });
+
+      document.getElementById("clearAll").addEventListener("click", () => {
+        state.files = [];
+        renderList();
+      });
+
+      fileInput.addEventListener("change", async () => {
+        const files = [...fileInput.files].filter(
+          (f) => f.type === "image/jpeg"
+        );
+        if (state.currentTarget && files.length) {
+          await processFiles(files, state.currentTarget);
+        }
+        fileInput.value = "";
+      });
+
+      elementConfig.forEach(addZone);
+      renderList();
+    </script>
+  </body>
+</html>
